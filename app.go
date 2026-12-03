@@ -353,5 +353,6 @@ func main() {
 	go app.serve()
 	go app.watchIP()
 	go app.setupHotspot()
+	go registerAutostart()
 	RunUI(app)
 }
