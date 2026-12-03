@@ -66,6 +66,9 @@ var (
 	pSetDpiAwarenessCtx = user32.NewProc("SetProcessDpiAwarenessContext")
 	pGetDpiForWindow    = user32.NewProc("GetDpiForWindow")
 	pSetWindowPos       = user32.NewProc("SetWindowPos")
+
+	pSetWindowDisplayAffinity = user32.NewProc("SetWindowDisplayAffinity")
+	pTrackMouseEvent          = user32.NewProc("TrackMouseEvent")
 )
 
 const (
@@ -87,6 +90,17 @@ const (
 
 	htClient  = 1
 	htCaption = 2
+
+	wmLButtonDown = 0x0201
+	wmMouseLeave  = 0x02A3
+	tmeLeave      = 0x0002
+
+	// SetWindowDisplayAffinity
+	wdaNone               = 0
+	wdaMonitor            = 1    // pre-Win10-2004 fallback: black box in captures
+	wdaExcludeFromCapture = 0x11 // invisible in captures, visible on the monitor
+
+	barH = 26 // hover tab height (96-dpi units)
 
 	swHide = 0
 	swShow = 5
@@ -204,7 +218,17 @@ var (
 	balloonText string
 
 	gDpi int32 = 96
+
+	hoverBar   bool // mouse is over the top tab area
+	hideFromTV bool // window excluded from screen capture / casting
 )
+
+type trackMouseEventT struct {
+	cbSize      uint32
+	dwFlags     uint32
+	hwndTrack   syscall.Handle
+	dwHoverTime uint32
+}
 
 // sc scales a 96-dpi design value to the window's current DPI.
 func sc(v int32) int32 { return v * gDpi / 96 }
@@ -321,6 +345,29 @@ func paint(hwnd syscall.Handle) {
 		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y+sc(12), "First time? Join Wi-Fi: "+wifiSSID)
 		drawQR(hdc, wifiBitmap, sc(150), y+sc(34))
 	}
+
+	// top tab: appears on hover, stays while hidden-from-capture so state is visible
+	if hoverBar || hideFromTV {
+		bar := rect{1, 1, sc(winW) - 1, sc(barH)}
+		pFillRect.Call(hdc, uintptr(unsafe.Pointer(&bar)), uintptr(frameBrush))
+		label, color := "Shown in screen share — click to hide", uintptr(colorBlack)
+		if hideFromTV {
+			label, color = "Hidden from screen share — click to show", uintptr(colorAccent)
+		}
+		textCentered(syscall.Handle(hdc), fontBrand, color, sc(7), label)
+	}
+}
+
+// applyCaptureAffinity makes the window (in)visible to screen capture, screen
+// share and most casting. A mirrored HDMI output is GPU-level and unaffected.
+func applyCaptureAffinity(hwnd syscall.Handle) {
+	if !hideFromTV {
+		pSetWindowDisplayAffinity.Call(uintptr(hwnd), wdaNone)
+		return
+	}
+	if r, _, _ := pSetWindowDisplayAffinity.Call(uintptr(hwnd), wdaExcludeFromCapture); r == 0 {
+		pSetWindowDisplayAffinity.Call(uintptr(hwnd), wdaMonitor)
+	}
 }
 
 // ---- tray ----
@@ -386,6 +433,8 @@ type winConfig struct {
 	Name string `json:"name,omitempty"`
 	// KeepDays: optional. Delete received files older than this many days.
 	KeepDays int `json:"keepDays,omitempty"`
+	// HideFromTV: exclude the widget from screen capture / casting (hover tab toggle).
+	HideFromTV bool `json:"hideFromTV,omitempty"`
 }
 
 func configPath() string {
@@ -424,14 +473,24 @@ func loadPos() (int32, int32) {
 	return x, y
 }
 
+func writeConfig(c winConfig) {
+	b, _ := json.Marshal(c)
+	os.MkdirAll(filepath.Dir(configPath()), 0o755)
+	os.WriteFile(configPath(), b, 0o644)
+}
+
 func savePos(hwnd syscall.Handle) {
 	var r rect
 	pGetWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&r)))
 	c := readConfig() // preserve teacher-set fields like network
 	c.X, c.Y = r.left, r.top
-	b, _ := json.Marshal(c)
-	os.MkdirAll(filepath.Dir(configPath()), 0o755)
-	os.WriteFile(configPath(), b, 0o644)
+	writeConfig(c)
+}
+
+func saveHideFromTV(v bool) {
+	c := readConfig()
+	c.HideFromTV = v
+	writeConfig(c)
 }
 
 // ---- window proc ----
@@ -442,12 +501,35 @@ func wndProc(hwnd syscall.Handle, m uint32, w, l uintptr) uintptr {
 		paint(hwnd)
 		return 0
 	case wmNCHitTest:
-		// whole surface drags the widget
-		r, _, _ := pDefWindowProcW.Call(uintptr(hwnd), uintptr(m), w, l)
-		if r == htClient {
-			return htCaption
+		// top band is a clickable tab; the rest of the surface drags the widget
+		var wr rect
+		pGetWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&wr)))
+		my := int32(int16((l >> 16) & 0xFFFF)) // screen y, signed per GET_Y_LPARAM
+		in := my-wr.top < sc(barH) && my >= wr.top
+		if in != hoverBar {
+			hoverBar = in
+			pInvalidateRect.Call(uintptr(hwnd), 0, 1)
 		}
-		return r
+		if in {
+			tme := trackMouseEventT{cbSize: uint32(unsafe.Sizeof(trackMouseEventT{})), dwFlags: tmeLeave, hwndTrack: hwnd}
+			pTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+			return htClient
+		}
+		return htCaption
+	case wmMouseLeave:
+		if hoverBar {
+			hoverBar = false
+			pInvalidateRect.Call(uintptr(hwnd), 0, 1)
+		}
+		return 0
+	case wmLButtonDown:
+		if int32(int16((l>>16)&0xFFFF)) < sc(barH) { // client y
+			hideFromTV = !hideFromTV
+			applyCaptureAffinity(hwnd)
+			saveHideFromTV(hideFromTV)
+			pInvalidateRect.Call(uintptr(hwnd), 0, 1)
+		}
+		return 0
 	case wmWindowPosChanging:
 		// stay glued to the bottom of the z-order: never covers PowerPoint
 		wp := (*windowPos)(unsafe.Pointer(l))
@@ -540,6 +622,10 @@ func RunUI(app *App) {
 	pSetWindowPos.Call(uintptr(gHwnd), 0, uintptr(x), uintptr(y),
 		uintptr(sc(winW)), uintptr(sc(winH)), swpNoActivate)
 	applyRegion(gHwnd)
+	hideFromTV = readConfig().HideFromTV
+	if hideFromTV {
+		applyCaptureAffinity(gHwnd)
+	}
 
 	app.onChange = func() {
 		if gHwnd != 0 {

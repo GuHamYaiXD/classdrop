@@ -40,6 +40,12 @@ The widget then shows "Please connect to Wi-Fi: NMRSW2".
 
 The QR also refreshes itself every 90 seconds, so a photographed QR goes stale. Explorer pops open on each received file.
 
+**Hide from the projector:** hover over the top of the widget and click the tab
+to hide it from screen shares and casting (Meet, Zoom, OBS, wireless display) —
+it stays visible on the PC's own monitor. Click again to show. Note: a plain
+HDMI "Duplicate" output mirrors the GPU directly, so there use tray → Hide QR
+instead.
+
 If the phone is on the PC's mobile hotspot, the URL is `http://192.168.137.1:8137`.
 The app re-detects its IP every 5 s, so it is fine to turn the hotspot on after launching.
 
