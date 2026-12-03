@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -58,6 +59,9 @@ var (
 	pGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 
 	pShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
+
+	pCreateRoundRectRgn = gdi32.NewProc("CreateRoundRectRgn")
+	pSetWindowRgn       = user32.NewProc("SetWindowRgn")
 )
 
 const (
@@ -88,15 +92,18 @@ const (
 	idcArrow       = 32512
 	idiApplication = 32512
 
+	// COLORREF is 0x00BBGGRR
 	colorWhite  = 0x00FFFFFF
-	colorBlack  = 0x00000000
-	colorGray   = 0x00505050
-	colorLight  = 0x00C8C8C8
-	colorGreen  = 0x00227722
+	colorBlack  = 0x001F1A17 // near-black ink
+	colorGray   = 0x0080726B // #6B7280
+	colorLight  = 0x00DBD5D1 // #D1D5DB border
+	colorGreen  = 0x004AA316 // #16A34A
+	colorAccent = 0x00EB6325 // #2563EB blue
+	colorRed    = 0x002626DC // #DC2626
 	transparent = 1
 
 	winW = 320
-	winH = 600
+	winH = 620
 
 	// tray
 	nifMessage = 0x1
@@ -184,6 +191,7 @@ var (
 	fontTitle  syscall.Handle
 	fontSmall  syscall.Handle
 	fontStatus syscall.Handle
+	fontBrand  syscall.Handle
 	trayIcon   notifyIconData
 
 	balloonMu   sync.Mutex
@@ -259,23 +267,31 @@ func paint(hwnd syscall.Handle) {
 
 	bitmap, wifiBitmap, urlStr, status, pcName, wifiSSID := gApp.Snapshot()
 
-	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 10, pcName)
-	textCentered(syscall.Handle(hdc), fontStatus, colorBlack, 40, "Scan to send files")
+	textCentered(syscall.Handle(hdc), fontBrand, colorAccent, 14, "C L A S S D R O P")
+	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 34, pcName)
+	textCentered(syscall.Handle(hdc), fontSmall, colorGray, 66, "Scan with your phone camera to send files")
 
 	// everyday QR big and first
-	y := drawQR(hdc, bitmap, 250, 66) + 8
+	y := drawQR(hdc, bitmap, 250, 92) + 10
 	textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, urlStr)
+
 	statusColor := uintptr(colorBlack)
 	if len(status) > 0 && status[len(status)-1] == 0x93 { // ends with ✓ (last utf8 byte)
 		statusColor = colorGreen
+	} else if strings.Contains(status, "off (") || strings.Contains(status, "failed") || strings.Contains(status, "Error") {
+		statusColor = colorRed
 	}
-	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+22, status)
+	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+24, status)
+	y += 58
+
+	// separator
+	sep := rect{28, y, winW - 28, y + 1}
+	pFillRect.Call(hdc, uintptr(unsafe.Pointer(&sep)), uintptr(frameBrush))
 
 	// first-timers: smaller join QR below
 	if wifiBitmap != nil {
-		y += 56
-		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, "First time? Join Wi-Fi: "+wifiSSID)
-		drawQR(hdc, wifiBitmap, 150, y+20)
+		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y+12, "First time? Join Wi-Fi: "+wifiSSID)
+		drawQR(hdc, wifiBitmap, 150, y+34)
 	}
 }
 
@@ -432,9 +448,10 @@ func RunUI(app *App) {
 	bb, _, _ := pCreateSolidBrush.Call(colorBlack)
 	fb, _, _ := pCreateSolidBrush.Call(colorLight)
 	whiteBrush, blackBrush, frameBrush = syscall.Handle(wb), syscall.Handle(bb), syscall.Handle(fb)
-	fontTitle = makeFont(-18, 600)
+	fontTitle = makeFont(-20, 700)
 	fontSmall = makeFont(-12, 400)
 	fontStatus = makeFont(-15, 600)
+	fontBrand = makeFont(-11, 700)
 
 	cls := wndClassEx{
 		size:       uint32(unsafe.Sizeof(wndClassEx{})),
@@ -454,6 +471,10 @@ func RunUI(app *App) {
 		uintptr(x), uintptr(y), winW, winH,
 		0, 0, hInst, 0)
 	gHwnd = syscall.Handle(hwnd)
+
+	// rounded corners
+	rgn, _, _ := pCreateRoundRectRgn.Call(0, 0, winW+1, winH+1, 18, 18)
+	pSetWindowRgn.Call(uintptr(gHwnd), rgn, 1) // system owns rgn after this
 
 	app.onChange = func() {
 		if gHwnd != 0 {
