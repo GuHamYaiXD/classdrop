@@ -97,9 +97,9 @@ func (a *App) Snapshot() (bitmap, wifiBitmap [][]bool, urlStr, status, pcName, w
 
 // setupHotspot turns on Mobile Hotspot (Windows) and builds the Wi-Fi join QR.
 func (a *App) setupHotspot() {
-	ssid, pass, ok := startHotspot()
-	if !ok {
-		a.setStatus("Hotspot unavailable — use same Wi-Fi")
+	ssid, pass, errMsg := startHotspot()
+	if errMsg != "" {
+		a.setStatus("Hotspot off (" + errMsg + ") — use same Wi-Fi")
 		return
 	}
 	// WIFI: QR format; escape \ ; , : "
