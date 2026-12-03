@@ -49,6 +49,9 @@ func NewApp() *App {
 	dir := filepath.Join(home, "Downloads", "ClassDrop")
 	os.MkdirAll(dir, 0o755)
 	name, _ := os.Hostname()
+	if n := configuredName(); n != "" {
+		name = n // teacher-set room name, e.g. "ห้อง ม.6/1"
+	}
 	a := &App{
 		sessions: map[string]time.Time{},
 		status:   "Ready",
@@ -126,6 +129,39 @@ func (a *App) setupHotspot() {
 	a.wifiBitmap = q.Bitmap()
 	a.mu.Unlock()
 	a.setStatus("Ready")
+}
+
+// rotateLoop refreshes the QR token periodically so a photographed QR
+// goes stale even if nobody scans it (spec: 60–120 s).
+func (a *App) rotateLoop() {
+	for range time.Tick(90 * time.Second) {
+		a.mu.Lock()
+		a.rotateQRLocked()
+		a.mu.Unlock()
+		a.onChange()
+	}
+}
+
+// cleanupLoop deletes received files older than keepDays (teacher opt-in;
+// 0 or unset = never delete).
+func (a *App) cleanupLoop() {
+	days := configKeepDays()
+	if days <= 0 {
+		return
+	}
+	for {
+		cutoff := time.Now().AddDate(0, 0, -days)
+		entries, _ := os.ReadDir(a.recvDir)
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				os.Remove(filepath.Join(a.recvDir, e.Name()))
+			}
+		}
+		time.Sleep(12 * time.Hour)
+	}
 }
 
 // watchIP re-checks the local IP (hotspot may be turned on after launch).
@@ -366,6 +402,8 @@ func main() {
 	go app.serve()
 	go app.watchIP()
 	go app.setupHotspot()
+	go app.rotateLoop()
+	go app.cleanupLoop()
 	go registerAutostart()
 	RunUI(app)
 }

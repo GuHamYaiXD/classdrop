@@ -22,7 +22,23 @@ Windows can't know which Wi-Fi reaches it, so set it yourself in
 { "network": "NMRSW2" }
 ```
 
-The widget then shows "Please connect to Wi-Fi: NMRSW2". Explorer pops open on each received file.
+The widget then shows "Please connect to Wi-Fi: NMRSW2".
+
+## Optional settings (`%APPDATA%\ClassDrop\config.json`)
+
+```json
+{
+  "name": "ห้อง ม.6/1",
+  "network": "NMRSW2",
+  "keepDays": 7
+}
+```
+
+- `name` — display name on the widget instead of the PC hostname
+- `network` — Wi-Fi to tell students to join when the hotspot is unavailable
+- `keepDays` — delete received files older than this many days (unset = keep forever)
+
+The QR also refreshes itself every 90 seconds, so a photographed QR goes stale. Explorer pops open on each received file.
 
 If the phone is on the PC's mobile hotspot, the URL is `http://192.168.137.1:8137`.
 The app re-detects its IP every 5 s, so it is fine to turn the hotspot on after launching.

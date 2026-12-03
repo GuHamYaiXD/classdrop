@@ -6,3 +6,5 @@ package main
 func startHotspot() (ssid, pass, netName, errMsg string) { return "", "", "", "not Windows" }
 
 func configuredNetwork() string { return "" }
+func configuredName() string    { return "" }
+func configKeepDays() int       { return 0 }

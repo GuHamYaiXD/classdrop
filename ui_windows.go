@@ -62,6 +62,10 @@ var (
 
 	pCreateRoundRectRgn = gdi32.NewProc("CreateRoundRectRgn")
 	pSetWindowRgn       = user32.NewProc("SetWindowRgn")
+
+	pSetDpiAwarenessCtx = user32.NewProc("SetProcessDpiAwarenessContext")
+	pGetDpiForWindow    = user32.NewProc("GetDpiForWindow")
+	pSetWindowPos       = user32.NewProc("SetWindowPos")
 )
 
 const (
@@ -71,6 +75,8 @@ const (
 	wmNCHitTest        = 0x0084
 	wmWindowPosChanging = 0x0046
 	wmExitSizeMove     = 0x0232
+	wmDpiChanged       = 0x02E0
+	swpNoActivate      = 0x0010
 	wmApp              = 0x8000
 	wmAppRepaint       = wmApp + 1
 	wmAppTray          = wmApp + 2
@@ -196,7 +202,29 @@ var (
 
 	balloonMu   sync.Mutex
 	balloonText string
+
+	gDpi int32 = 96
 )
+
+// sc scales a 96-dpi design value to the window's current DPI.
+func sc(v int32) int32 { return v * gDpi / 96 }
+
+func makeFonts() {
+	for _, f := range []syscall.Handle{fontTitle, fontSmall, fontStatus, fontBrand} {
+		if f != 0 {
+			pDeleteObject.Call(uintptr(f))
+		}
+	}
+	fontTitle = makeFont(sc(-20), 700)
+	fontSmall = makeFont(sc(-12), 400)
+	fontStatus = makeFont(sc(-15), 600)
+	fontBrand = makeFont(sc(-11), 700)
+}
+
+func applyRegion(hwnd syscall.Handle) {
+	rgn, _, _ := pCreateRoundRectRgn.Call(0, 0, uintptr(sc(winW)+1), uintptr(sc(winH)+1), uintptr(sc(18)), uintptr(sc(18)))
+	pSetWindowRgn.Call(uintptr(hwnd), rgn, 1) // system owns rgn after this
+}
 
 func utf16(s string) *uint16 {
 	p, _ := syscall.UTF16PtrFromString(s)
@@ -224,7 +252,7 @@ func textCentered(hdc syscall.Handle, font syscall.Handle, color uintptr, y int3
 	pSetTextColor.Call(uintptr(hdc), color)
 	var sz size
 	pGetTextExtent.Call(uintptr(hdc), uintptr(unsafe.Pointer(&u[0])), uintptr(n), uintptr(unsafe.Pointer(&sz)))
-	x := (int32(winW) - sz.cx) / 2
+	x := (sc(winW) - sz.cx) / 2
 	if x < 8 {
 		x = 8
 	}
@@ -242,7 +270,7 @@ func drawQR(hdc uintptr, bitmap [][]bool, target, oy int32) int32 {
 		px = 1
 	}
 	qsz := px * n
-	ox := (int32(winW) - qsz) / 2
+	ox := (sc(winW) - qsz) / 2
 	for y := int32(0); y < n; y++ {
 		for x := int32(0); x < n; x++ {
 			if bitmap[y][x] {
@@ -267,12 +295,12 @@ func paint(hwnd syscall.Handle) {
 
 	bitmap, wifiBitmap, urlStr, status, pcName, wifiSSID := gApp.Snapshot()
 
-	textCentered(syscall.Handle(hdc), fontBrand, colorAccent, 14, "C L A S S D R O P")
-	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 34, pcName)
-	textCentered(syscall.Handle(hdc), fontSmall, colorGray, 66, "Scan with your phone camera to send files")
+	textCentered(syscall.Handle(hdc), fontBrand, colorAccent, sc(14), "C L A S S D R O P")
+	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, sc(34), pcName)
+	textCentered(syscall.Handle(hdc), fontSmall, colorGray, sc(66), "Scan with your phone camera to send files")
 
 	// everyday QR big and first
-	y := drawQR(hdc, bitmap, 250, 92) + 10
+	y := drawQR(hdc, bitmap, sc(250), sc(92)) + sc(10)
 	textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, urlStr)
 
 	statusColor := uintptr(colorBlack)
@@ -281,17 +309,17 @@ func paint(hwnd syscall.Handle) {
 	} else if strings.Contains(status, "off (") || strings.Contains(status, "failed") || strings.Contains(status, "Error") {
 		statusColor = colorRed
 	}
-	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+24, status)
-	y += 58
+	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+sc(24), status)
+	y += sc(58)
 
 	// separator
-	sep := rect{28, y, winW - 28, y + 1}
+	sep := rect{sc(28), y, sc(winW - 28), y + 1}
 	pFillRect.Call(hdc, uintptr(unsafe.Pointer(&sep)), uintptr(frameBrush))
 
 	// first-timers: smaller join QR below
 	if wifiBitmap != nil {
-		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y+12, "First time? Join Wi-Fi: "+wifiSSID)
-		drawQR(hdc, wifiBitmap, 150, y+34)
+		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y+sc(12), "First time? Join Wi-Fi: "+wifiSSID)
+		drawQR(hdc, wifiBitmap, sc(150), y+sc(34))
 	}
 }
 
@@ -354,6 +382,10 @@ type winConfig struct {
 	// Network: optional. Wi-Fi name students should join when the hotspot is
 	// unavailable (the PC can't know which SSID reaches its LAN). Teacher-set.
 	Network string `json:"network,omitempty"`
+	// Name: optional display name for this PC, e.g. a room number.
+	Name string `json:"name,omitempty"`
+	// KeepDays: optional. Delete received files older than this many days.
+	KeepDays int `json:"keepDays,omitempty"`
 }
 
 func configPath() string {
@@ -370,16 +402,19 @@ func readConfig() winConfig {
 }
 
 func configuredNetwork() string { return readConfig().Network }
+func configuredName() string    { return readConfig().Name }
+func configKeepDays() int       { return readConfig().KeepDays }
 
 func loadPos() (int32, int32) {
 	// default: bottom-right of the primary work area
 	var wa rect
 	pSysParamsInfo.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
-	x, y := wa.right-winW-16, wa.bottom-winH-16
+	w, h := sc(winW), sc(winH)
+	x, y := wa.right-w-16, wa.bottom-h-16
 	c := readConfig()
 	// clamp: keep at least a corner reachable
 	if c.X != 0 || c.Y != 0 {
-		if c.X > wa.left-winW+60 && c.X < wa.right-60 && c.Y > wa.top-60 && c.Y < wa.bottom-60 {
+		if c.X > wa.left-w+60 && c.X < wa.right-60 && c.Y > wa.top-60 && c.Y < wa.bottom-60 {
 			x, y = c.X, c.Y
 		}
 	}
@@ -422,6 +457,15 @@ func wndProc(hwnd syscall.Handle, m uint32, w, l uintptr) uintptr {
 	case wmExitSizeMove:
 		savePos(hwnd)
 		return 0
+	case wmDpiChanged:
+		gDpi = int32(w & 0xFFFF)
+		makeFonts()
+		sug := (*rect)(unsafe.Pointer(l))
+		pSetWindowPos.Call(uintptr(hwnd), 0, uintptr(sug.left), uintptr(sug.top),
+			uintptr(sc(winW)), uintptr(sc(winH)), swpNoActivate)
+		applyRegion(hwnd)
+		pInvalidateRect.Call(uintptr(hwnd), 0, 1)
+		return 0
 	case wmAppRepaint:
 		pInvalidateRect.Call(uintptr(hwnd), 0, 1)
 		return 0
@@ -457,16 +501,16 @@ func RunUI(app *App) {
 	runtime.LockOSThread()
 	gApp = app
 
+	// crisp per-monitor rendering (no-op before Win10 1703; Windows then stretches us)
+	pSetDpiAwarenessCtx.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
+
 	hInst, _, _ := pGetModuleHandleW.Call(0)
 	cursor, _, _ := pLoadCursorW.Call(0, idcArrow)
 	wb, _, _ := pCreateSolidBrush.Call(colorWhite)
 	bb, _, _ := pCreateSolidBrush.Call(colorBlack)
 	fb, _, _ := pCreateSolidBrush.Call(colorLight)
 	whiteBrush, blackBrush, frameBrush = syscall.Handle(wb), syscall.Handle(bb), syscall.Handle(fb)
-	fontTitle = makeFont(-20, 700)
-	fontSmall = makeFont(-12, 400)
-	fontStatus = makeFont(-15, 600)
-	fontBrand = makeFont(-11, 700)
+	makeFonts()
 
 	cls := wndClassEx{
 		size:       uint32(unsafe.Sizeof(wndClassEx{})),
@@ -483,13 +527,19 @@ func RunUI(app *App) {
 		uintptr(unsafe.Pointer(utf16("ClassDropQR"))),
 		uintptr(unsafe.Pointer(utf16("ClassDrop"))),
 		wsPopup,
-		uintptr(x), uintptr(y), winW, winH,
+		uintptr(x), uintptr(y), uintptr(sc(winW)), uintptr(sc(winH)),
 		0, 0, hInst, 0)
 	gHwnd = syscall.Handle(hwnd)
 
-	// rounded corners
-	rgn, _, _ := pCreateRoundRectRgn.Call(0, 0, winW+1, winH+1, 18, 18)
-	pSetWindowRgn.Call(uintptr(gHwnd), rgn, 1) // system owns rgn after this
+	// adopt the monitor's real DPI, then size/round/font accordingly
+	if d, _, _ := pGetDpiForWindow.Call(uintptr(gHwnd)); d >= 96 {
+		gDpi = int32(d)
+	}
+	makeFonts()
+	x, y = loadPos() // recompute default corner with the real DPI
+	pSetWindowPos.Call(uintptr(gHwnd), 0, uintptr(x), uintptr(y),
+		uintptr(sc(winW)), uintptr(sc(winH)), swpNoActivate)
+	applyRegion(gHwnd)
 
 	app.onChange = func() {
 		if gHwnd != 0 {
