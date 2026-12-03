@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClassDrop</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, sans-serif; background: #0f1115; color: #e8eaed;
+         min-height: 100dvh; display: flex; flex-direction: column; align-items: center; padding: 24px 16px; }
+  .wrap { width: 100%; max-width: 420px; }
+  h1 { font-size: 20px; font-weight: 600; text-align: center; }
+  .sub { text-align: center; color: #9aa0a6; font-size: 14px; margin: 6px 0 24px; }
+  .sub b { color: #8ab4f8; }
+  .card { background: #1b1e24; border-radius: 16px; padding: 16px; margin-bottom: 16px; }
+  .pick { display: block; width: 100%; padding: 18px; border: 2px dashed #3c4043; border-radius: 12px;
+          background: none; color: #e8eaed; font-size: 16px; text-align: center; cursor: pointer; }
+  .pick:active { background: #22262d; }
+  #files { margin-top: 12px; font-size: 14px; }
+  .frow { display: flex; justify-content: space-between; gap: 8px; padding: 6px 2px; color: #bdc1c6; }
+  .frow .st { color: #8ab4f8; white-space: nowrap; }
+  .frow.done .st { color: #81c995; }
+  .frow.err .st { color: #f28b82; }
+  .bar { height: 4px; background: #2a2e35; border-radius: 2px; overflow: hidden; margin: 2px 2px 4px; }
+  .bar i { display: block; height: 100%; width: 0; background: #8ab4f8; transition: width .15s; }
+  .btn { width: 100%; padding: 14px; border: 0; border-radius: 12px; background: #8ab4f8; color: #0f1115;
+         font-size: 16px; font-weight: 600; margin-top: 12px; cursor: pointer; }
+  .btn:disabled { opacity: .4; }
+  .lbl { font-size: 13px; color: #9aa0a6; margin-bottom: 8px; }
+  input[type=url] { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #3c4043;
+                    background: #0f1115; color: #e8eaed; font-size: 15px; }
+  #msg { text-align: center; font-size: 14px; min-height: 20px; color: #81c995; }
+  #msg.err { color: #f28b82; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ClassDrop</h1>
+  <p class="sub">Sending to <b>{{NAME}}</b></p>
+
+  <div class="card">
+    <input id="fin" type="file" multiple hidden>
+    <button class="pick" onclick="fin.click()">📄 Choose files</button>
+    <div id="files"></div>
+    <button id="send" class="btn" onclick="sendFiles()" disabled>Send</button>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Or send a link (Canva, Google Slides, …)</div>
+    <input id="lin" type="url" placeholder="https://…" inputmode="url">
+    <button id="lsend" class="btn" onclick="sendLink()">Open on computer</button>
+  </div>
+
+  <p id="msg"></p>
+</div>
+
+<script>
+const SID = "{{SID}}";
+let queue = [];
+
+fin.onchange = () => {
+  queue = [...fin.files];
+  files.innerHTML = queue.map((f, i) =>
+    `<div class="frow" id="f${i}"><span>${esc(f.name)}</span><span class="st">ready</span></div>
+     <div class="bar"><i id="b${i}"></i></div>`).join("");
+  send.disabled = queue.length === 0;
+};
+
+function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+function msg(t, err) { const m = document.getElementById("msg"); m.textContent = t; m.className = err ? "err" : ""; }
+
+function expired() { msg("Session expired — scan the QR on the computer again", true); send.disabled = lsend.disabled = true; }
+
+async function sendFiles() {
+  send.disabled = true; fin.disabled = true; msg("");
+  let ok = 0;
+  for (let i = 0; i < queue.length; i++) {
+    const row = document.getElementById("f" + i), st = row.querySelector(".st");
+    try {
+      await uploadOne(queue[i], p => { document.getElementById("b" + i).style.width = p + "%"; st.textContent = p + "%"; });
+      row.className = "frow done"; st.textContent = "sent ✓"; ok++;
+    } catch (e) {
+      row.className = "frow err"; st.textContent = "failed";
+      if (e === 401) { expired(); return; }
+    }
+  }
+  msg(ok === queue.length ? "All files sent — check the computer ✓" : ok + "/" + queue.length + " files sent", ok !== queue.length);
+  fin.disabled = false; queue = []; fin.value = "";
+}
+
+function uploadOne(file, onp) {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/upload");
+    x.setRequestHeader("X-Session", SID);
+    x.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = e => { if (e.lengthComputable) onp(Math.round(e.loaded / e.total * 100)); };
+    x.onload = () => x.status === 200 ? res() : rej(x.status);
+    x.onerror = () => rej(0);
+    x.send(file);
+  });
+}
+
+async function sendLink() {
+  const u = lin.value.trim();
+  if (!u) return;
+  lsend.disabled = true;
+  try {
+    const r = await fetch("/link", { method: "POST", headers: { "X-Session": SID }, body: u });
+    if (r.status === 401) { expired(); return; }
+    if (!r.ok) { msg("That doesn't look like a valid link", true); }
+    else { msg("Link opened on the computer ✓"); lin.value = ""; }
+  } catch { msg("Connection lost", true); }
+  lsend.disabled = false;
+}
+</script>
+</body>
+</html>
