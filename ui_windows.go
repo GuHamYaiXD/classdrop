@@ -3,8 +3,11 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -13,6 +16,7 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
 
 	pRegisterClassExW = user32.NewProc("RegisterClassExW")
 	pCreateWindowExW  = user32.NewProc("CreateWindowExW")
@@ -26,10 +30,21 @@ var (
 	pBeginPaint       = user32.NewProc("BeginPaint")
 	pEndPaint         = user32.NewProc("EndPaint")
 	pFillRect         = user32.NewProc("FillRect")
+	pFrameRect        = user32.NewProc("FrameRect")
 	pLoadCursorW      = user32.NewProc("LoadCursorW")
+	pLoadIconW        = user32.NewProc("LoadIconW")
 	pShowWindow       = user32.NewProc("ShowWindow")
 	pUpdateWindow     = user32.NewProc("UpdateWindow")
 	pGetClientRect    = user32.NewProc("GetClientRect")
+	pGetWindowRect    = user32.NewProc("GetWindowRect")
+	pCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
+	pAppendMenuW      = user32.NewProc("AppendMenuW")
+	pTrackPopupMenu   = user32.NewProc("TrackPopupMenu")
+	pDestroyMenu      = user32.NewProc("DestroyMenu")
+	pGetCursorPos     = user32.NewProc("GetCursorPos")
+	pSetForegroundWnd = user32.NewProc("SetForegroundWindow")
+	pSysParamsInfo    = user32.NewProc("SystemParametersInfoW")
+	pIsWindowVisible  = user32.NewProc("IsWindowVisible")
 
 	pCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
 	pDeleteObject     = gdi32.NewProc("DeleteObject")
@@ -41,24 +56,66 @@ var (
 	pGetTextExtent    = gdi32.NewProc("GetTextExtentPoint32W")
 
 	pGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+
+	pShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 )
 
 const (
-	wmDestroy  = 0x0002
-	wmPaint    = 0x000F
-	wmApp      = 0x8000
-	wsVisible  = 0x10000000
-	wsCaption  = 0x00C00000
-	wsSysMenu  = 0x00080000
-	wsMinimize = 0x00020000
-	idcArrow   = 32512
-	colorWhite = 0x00FFFFFF
-	colorBlack = 0x00000000
-	colorGray  = 0x00505050
-	colorGreen = 0x00227722
+	wmDestroy          = 0x0002
+	wmPaint            = 0x000F
+	wmClose            = 0x0010
+	wmNCHitTest        = 0x0084
+	wmWindowPosChanging = 0x0046
+	wmExitSizeMove     = 0x0232
+	wmApp              = 0x8000
+	wmAppRepaint       = wmApp + 1
+	wmAppTray          = wmApp + 2
+	wmAppBalloon       = wmApp + 3
+
+	wsPopup        = 0x80000000
+	wsExToolWindow = 0x00000080
+
+	htClient  = 1
+	htCaption = 2
+
+	swHide = 0
+	swShow = 5
+
+	hwndBottom    = 1
+	swpNoZOrder   = 0x0004
+	spiGetWorkArea = 0x0030
+
+	idcArrow       = 32512
+	idiApplication = 32512
+
+	colorWhite  = 0x00FFFFFF
+	colorBlack  = 0x00000000
+	colorGray   = 0x00505050
+	colorLight  = 0x00C8C8C8
+	colorGreen  = 0x00227722
 	transparent = 1
-	winW       = 380
-	winH       = 700
+
+	winW = 320
+	winH = 600
+
+	// tray
+	nifMessage = 0x1
+	nifIcon    = 0x2
+	nifTip     = 0x4
+	nifInfo    = 0x10
+	nimAdd     = 0
+	nimModify  = 1
+	nimDelete  = 2
+	niifInfo   = 1
+
+	wmLButtonDblClk = 0x0203
+	wmRButtonUp     = 0x0205
+
+	mfString       = 0
+	tpmReturnCmd   = 0x0100
+	menuShowHide   = 1
+	menuOpenFolder = 2
+	menuQuit       = 3
 )
 
 type wndClassEx struct {
@@ -81,30 +138,69 @@ type paintStruct struct {
 
 type rect struct{ left, top, right, bottom int32 }
 
+type point struct{ x, y int32 }
+
 type msg struct {
 	hwnd    syscall.Handle
 	message uint32
 	wParam  uintptr
 	lParam  uintptr
 	time    uint32
-	pt      struct{ x, y int32 }
+	pt      point
 }
 
 type size struct{ cx, cy int32 }
+
+type windowPos struct {
+	hwnd, hwndInsertAfter syscall.Handle
+	x, y, cx, cy          int32
+	flags                 uint32
+}
+
+type notifyIconData struct {
+	CbSize           uint32
+	HWnd             syscall.Handle
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            syscall.Handle
+	SzTip            [128]uint16
+	DwState          uint32
+	DwStateMask      uint32
+	SzInfo           [256]uint16
+	UVersion         uint32
+	SzInfoTitle      [64]uint16
+	DwInfoFlags      uint32
+	GuidItem         [16]byte
+	HBalloonIcon     syscall.Handle
+}
 
 var (
 	gApp       *App
 	gHwnd      syscall.Handle
 	whiteBrush syscall.Handle
 	blackBrush syscall.Handle
+	frameBrush syscall.Handle
 	fontTitle  syscall.Handle
 	fontSmall  syscall.Handle
 	fontStatus syscall.Handle
+	trayIcon   notifyIconData
+
+	balloonMu   sync.Mutex
+	balloonText string
 )
 
 func utf16(s string) *uint16 {
 	p, _ := syscall.UTF16PtrFromString(s)
 	return p
+}
+
+func copyUTF16(dst []uint16, s string) {
+	u, _ := syscall.UTF16FromString(s)
+	n := copy(dst, u)
+	if n == len(dst) {
+		dst[len(dst)-1] = 0
+	}
 }
 
 func makeFont(h int32, weight int32) syscall.Handle {
@@ -125,38 +221,6 @@ func textCentered(hdc syscall.Handle, font syscall.Handle, color uintptr, y int3
 		x = 8
 	}
 	pTextOutW.Call(uintptr(hdc), uintptr(x), uintptr(y), uintptr(unsafe.Pointer(&u[0])), uintptr(n))
-}
-
-func paint(hwnd syscall.Handle) {
-	var ps paintStruct
-	hdc, _, _ := pBeginPaint.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&ps)))
-	defer pEndPaint.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&ps)))
-
-	var rc rect
-	pGetClientRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&rc)))
-	pFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), uintptr(whiteBrush))
-	pSetBkMode.Call(hdc, transparent)
-
-	bitmap, wifiBitmap, urlStr, status, pcName, wifiSSID := gApp.Snapshot()
-
-	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 12, pcName)
-
-	y := int32(48)
-	if wifiBitmap != nil {
-		textCentered(syscall.Handle(hdc), fontStatus, colorBlack, y, "1 · Join Wi-Fi: "+wifiSSID)
-		y = drawQR(hdc, wifiBitmap, 230, y+26) + 14
-		textCentered(syscall.Handle(hdc), fontStatus, colorBlack, y, "2 · Scan to send files")
-		y = drawQR(hdc, bitmap, 230, y+26) + 10
-	} else {
-		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, "Scan to send files to this computer")
-		y = drawQR(hdc, bitmap, 300, y+28) + 14
-	}
-	textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, urlStr)
-	statusColor := uintptr(colorBlack)
-	if len(status) > 0 && status[len(status)-1] == 0x93 { // ends with ✓ (last utf8 byte)
-		statusColor = colorGreen
-	}
-	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+26, status)
 }
 
 // drawQR renders the bitmap centered at the given width; returns the bottom y.
@@ -182,15 +246,174 @@ func drawQR(hdc uintptr, bitmap [][]bool, target, oy int32) int32 {
 	return oy + qsz
 }
 
+func paint(hwnd syscall.Handle) {
+	var ps paintStruct
+	hdc, _, _ := pBeginPaint.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&ps)))
+	defer pEndPaint.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&ps)))
+
+	var rc rect
+	pGetClientRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&rc)))
+	pFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), uintptr(whiteBrush))
+	pFrameRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), uintptr(frameBrush))
+	pSetBkMode.Call(hdc, transparent)
+
+	bitmap, wifiBitmap, urlStr, status, pcName, wifiSSID := gApp.Snapshot()
+
+	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 10, pcName)
+	textCentered(syscall.Handle(hdc), fontStatus, colorBlack, 40, "Scan to send files")
+
+	// everyday QR big and first
+	y := drawQR(hdc, bitmap, 250, 66) + 8
+	textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, urlStr)
+	statusColor := uintptr(colorBlack)
+	if len(status) > 0 && status[len(status)-1] == 0x93 { // ends with ✓ (last utf8 byte)
+		statusColor = colorGreen
+	}
+	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+22, status)
+
+	// first-timers: smaller join QR below
+	if wifiBitmap != nil {
+		y += 56
+		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, "First time? Join Wi-Fi: "+wifiSSID)
+		drawQR(hdc, wifiBitmap, 150, y+20)
+	}
+}
+
+// ---- tray ----
+
+func trayAdd(hwnd syscall.Handle) {
+	trayIcon.CbSize = uint32(unsafe.Sizeof(trayIcon))
+	trayIcon.HWnd = hwnd
+	trayIcon.UID = 1
+	trayIcon.UFlags = nifMessage | nifIcon | nifTip
+	trayIcon.UCallbackMessage = wmAppTray
+	icon, _, _ := pLoadIconW.Call(0, idiApplication)
+	trayIcon.HIcon = syscall.Handle(icon)
+	copyUTF16(trayIcon.SzTip[:], "ClassDrop — scan QR to send files")
+	pShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&trayIcon)))
+}
+
+func trayBalloon(text string) {
+	trayIcon.UFlags = nifMessage | nifIcon | nifTip | nifInfo
+	trayIcon.DwInfoFlags = niifInfo
+	copyUTF16(trayIcon.SzInfoTitle[:], "ClassDrop")
+	copyUTF16(trayIcon.SzInfo[:], text)
+	pShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&trayIcon)))
+}
+
+func trayMenu(hwnd syscall.Handle) {
+	menu, _, _ := pCreatePopupMenu.Call()
+	vis, _, _ := pIsWindowVisible.Call(uintptr(hwnd))
+	showLabel := "Show QR"
+	if vis != 0 {
+		showLabel = "Hide QR"
+	}
+	pAppendMenuW.Call(menu, mfString, menuShowHide, uintptr(unsafe.Pointer(utf16(showLabel))))
+	pAppendMenuW.Call(menu, mfString, menuOpenFolder, uintptr(unsafe.Pointer(utf16("Open received files"))))
+	pAppendMenuW.Call(menu, mfString, menuQuit, uintptr(unsafe.Pointer(utf16("Quit ClassDrop"))))
+	var pt point
+	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	pSetForegroundWnd.Call(uintptr(hwnd)) // required or the menu won't dismiss
+	cmd, _, _ := pTrackPopupMenu.Call(menu, tpmReturnCmd, uintptr(pt.x), uintptr(pt.y), 0, uintptr(hwnd), 0)
+	pDestroyMenu.Call(menu)
+	switch cmd {
+	case menuShowHide:
+		if vis != 0 {
+			pShowWindow.Call(uintptr(hwnd), swHide)
+		} else {
+			pShowWindow.Call(uintptr(hwnd), swShow)
+		}
+	case menuOpenFolder:
+		revealFile(gApp.recvDir)
+	case menuQuit:
+		pShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&trayIcon)))
+		pPostQuitMessage.Call(0)
+	}
+}
+
+// ---- position persistence ----
+
+type winConfig struct{ X, Y int32 }
+
+func configPath() string {
+	dir, _ := os.UserConfigDir() // %APPDATA%
+	return filepath.Join(dir, "ClassDrop", "config.json")
+}
+
+func loadPos() (int32, int32) {
+	// default: bottom-right of the primary work area
+	var wa rect
+	pSysParamsInfo.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
+	x, y := wa.right-winW-16, wa.bottom-winH-16
+	if b, err := os.ReadFile(configPath()); err == nil {
+		var c winConfig
+		if json.Unmarshal(b, &c) == nil {
+			// clamp: keep at least a corner reachable
+			if c.X > wa.left-winW+60 && c.X < wa.right-60 && c.Y > wa.top-60 && c.Y < wa.bottom-60 {
+				x, y = c.X, c.Y
+			}
+		}
+	}
+	if y < wa.top {
+		y = wa.top
+	}
+	return x, y
+}
+
+func savePos(hwnd syscall.Handle) {
+	var r rect
+	pGetWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&r)))
+	b, _ := json.Marshal(winConfig{r.left, r.top})
+	os.MkdirAll(filepath.Dir(configPath()), 0o755)
+	os.WriteFile(configPath(), b, 0o644)
+}
+
+// ---- window proc ----
+
 func wndProc(hwnd syscall.Handle, m uint32, w, l uintptr) uintptr {
 	switch m {
 	case wmPaint:
 		paint(hwnd)
 		return 0
-	case wmApp + 1:
+	case wmNCHitTest:
+		// whole surface drags the widget
+		r, _, _ := pDefWindowProcW.Call(uintptr(hwnd), uintptr(m), w, l)
+		if r == htClient {
+			return htCaption
+		}
+		return r
+	case wmWindowPosChanging:
+		// stay glued to the bottom of the z-order: never covers PowerPoint
+		wp := (*windowPos)(unsafe.Pointer(l))
+		wp.hwndInsertAfter = hwndBottom
+		wp.flags &^= swpNoZOrder
+		return 0
+	case wmExitSizeMove:
+		savePos(hwnd)
+		return 0
+	case wmAppRepaint:
 		pInvalidateRect.Call(uintptr(hwnd), 0, 1)
 		return 0
+	case wmAppBalloon:
+		balloonMu.Lock()
+		t := balloonText
+		balloonMu.Unlock()
+		trayBalloon(t)
+		return 0
+	case wmAppTray:
+		switch l & 0xFFFF {
+		case wmRButtonUp:
+			trayMenu(hwnd)
+		case wmLButtonDblClk:
+			pShowWindow.Call(uintptr(hwnd), swShow)
+		}
+		return 0
+	case wmClose:
+		// closing hides to tray; Quit lives in the tray menu
+		pShowWindow.Call(uintptr(hwnd), swHide)
+		return 0
 	case wmDestroy:
+		pShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&trayIcon)))
 		pPostQuitMessage.Call(0)
 		return 0
 	}
@@ -198,7 +421,7 @@ func wndProc(hwnd syscall.Handle, m uint32, w, l uintptr) uintptr {
 	return r
 }
 
-// RunUI creates the QR window and blocks in the message loop until closed.
+// RunUI creates the QR widget + tray icon and blocks in the message loop.
 func RunUI(app *App) {
 	runtime.LockOSThread()
 	gApp = app
@@ -207,9 +430,10 @@ func RunUI(app *App) {
 	cursor, _, _ := pLoadCursorW.Call(0, idcArrow)
 	wb, _, _ := pCreateSolidBrush.Call(colorWhite)
 	bb, _, _ := pCreateSolidBrush.Call(colorBlack)
-	whiteBrush, blackBrush = syscall.Handle(wb), syscall.Handle(bb)
-	fontTitle = makeFont(-20, 600)
-	fontSmall = makeFont(-13, 400)
+	fb, _, _ := pCreateSolidBrush.Call(colorLight)
+	whiteBrush, blackBrush, frameBrush = syscall.Handle(wb), syscall.Handle(bb), syscall.Handle(fb)
+	fontTitle = makeFont(-18, 600)
+	fontSmall = makeFont(-12, 400)
 	fontStatus = makeFont(-15, 600)
 
 	cls := wndClassEx{
@@ -222,21 +446,31 @@ func RunUI(app *App) {
 	}
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&cls)))
 
-	hwnd, _, _ := pCreateWindowExW.Call(0,
+	x, y := loadPos()
+	hwnd, _, _ := pCreateWindowExW.Call(wsExToolWindow,
 		uintptr(unsafe.Pointer(utf16("ClassDropQR"))),
 		uintptr(unsafe.Pointer(utf16("ClassDrop"))),
-		wsCaption|wsSysMenu|wsMinimize,
-		100, 100, winW, winH,
+		wsPopup,
+		uintptr(x), uintptr(y), winW, winH,
 		0, 0, hInst, 0)
 	gHwnd = syscall.Handle(hwnd)
 
 	app.onChange = func() {
 		if gHwnd != 0 {
-			pPostMessageW.Call(uintptr(gHwnd), wmApp+1, 0, 0)
+			pPostMessageW.Call(uintptr(gHwnd), wmAppRepaint, 0, 0)
+		}
+	}
+	notify = func(title, text string) {
+		balloonMu.Lock()
+		balloonText = text
+		balloonMu.Unlock()
+		if gHwnd != 0 {
+			pPostMessageW.Call(uintptr(gHwnd), wmAppBalloon, 0, 0)
 		}
 	}
 
-	pShowWindow.Call(hwnd, 5 /*SW_SHOW*/)
+	trayAdd(gHwnd)
+	pShowWindow.Call(hwnd, swShow)
 	pUpdateWindow.Call(hwnd)
 
 	var m msg
@@ -250,5 +484,6 @@ func RunUI(app *App) {
 	}
 	pDeleteObject.Call(uintptr(whiteBrush))
 	pDeleteObject.Call(uintptr(blackBrush))
+	pDeleteObject.Call(uintptr(frameBrush))
 	os.Exit(0)
 }

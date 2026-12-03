@@ -26,6 +26,9 @@ var indexHTML string
 
 const port = 8137
 
+// notify shows a native notification; the platform UI replaces it.
+var notify = func(title, msg string) {}
+
 // App holds all shared state. The HTTP server mutates it; the UI reads it.
 type App struct {
 	mu         sync.Mutex
@@ -273,6 +276,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.setStatus("Received " + filepath.Base(dst) + " ✓")
+	notify("ClassDrop", "Received "+filepath.Base(dst))
 	revealFile(dst)
 	json.NewEncoder(w).Encode(map[string]string{"saved": filepath.Base(dst)})
 }
