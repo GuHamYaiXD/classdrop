@@ -58,7 +58,7 @@ const (
 	colorGreen = 0x00227722
 	transparent = 1
 	winW       = 380
-	winH       = 520
+	winH       = 700
 )
 
 type wndClassEx struct {
@@ -137,35 +137,49 @@ func paint(hwnd syscall.Handle) {
 	pFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), uintptr(whiteBrush))
 	pSetBkMode.Call(hdc, transparent)
 
-	bitmap, urlStr, status, pcName := gApp.Snapshot()
+	bitmap, wifiBitmap, urlStr, status, pcName, wifiSSID := gApp.Snapshot()
 
-	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 16, pcName)
-	textCentered(syscall.Handle(hdc), fontSmall, colorGray, 46, "Scan to send files to this computer")
+	textCentered(syscall.Handle(hdc), fontTitle, colorBlack, 12, pcName)
 
-	// QR: draw each black module as a filled rect
-	if n := int32(len(bitmap)); n > 0 {
-		px := int32(300) / n
-		if px < 1 {
-			px = 1
-		}
-		qsz := px * n
-		ox := (int32(winW) - qsz) / 2
-		oy := int32(80)
-		for y := int32(0); y < n; y++ {
-			for x := int32(0); x < n; x++ {
-				if bitmap[y][x] {
-					r := rect{ox + x*px, oy + y*px, ox + (x+1)*px, oy + (y+1)*px}
-					pFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), uintptr(blackBrush))
-				}
+	y := int32(48)
+	if wifiBitmap != nil {
+		textCentered(syscall.Handle(hdc), fontStatus, colorBlack, y, "1 · Join Wi-Fi: "+wifiSSID)
+		y = drawQR(hdc, wifiBitmap, 230, y+26) + 14
+		textCentered(syscall.Handle(hdc), fontStatus, colorBlack, y, "2 · Scan to send files")
+		y = drawQR(hdc, bitmap, 230, y+26) + 10
+	} else {
+		textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, "Scan to send files to this computer")
+		y = drawQR(hdc, bitmap, 300, y+28) + 14
+	}
+	textCentered(syscall.Handle(hdc), fontSmall, colorGray, y, urlStr)
+	statusColor := uintptr(colorBlack)
+	if len(status) > 0 && status[len(status)-1] == 0x93 { // ends with ✓ (last utf8 byte)
+		statusColor = colorGreen
+	}
+	textCentered(syscall.Handle(hdc), fontStatus, statusColor, y+26, status)
+}
+
+// drawQR renders the bitmap centered at the given width; returns the bottom y.
+func drawQR(hdc uintptr, bitmap [][]bool, target, oy int32) int32 {
+	n := int32(len(bitmap))
+	if n == 0 {
+		return oy
+	}
+	px := target / n
+	if px < 1 {
+		px = 1
+	}
+	qsz := px * n
+	ox := (int32(winW) - qsz) / 2
+	for y := int32(0); y < n; y++ {
+		for x := int32(0); x < n; x++ {
+			if bitmap[y][x] {
+				r := rect{ox + x*px, oy + y*px, ox + (x+1)*px, oy + (y+1)*px}
+				pFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), uintptr(blackBrush))
 			}
 		}
-		textCentered(syscall.Handle(hdc), fontSmall, colorGray, oy+qsz+14, urlStr)
-		statusColor := uintptr(colorBlack)
-		if len(status) > 0 && status[len(status)-1] == 0x93 { // ends with ✓ (last utf8 byte)
-			statusColor = colorGreen
-		}
-		textCentered(syscall.Handle(hdc), fontStatus, statusColor, oy+qsz+44, status)
 	}
+	return oy + qsz
 }
 
 func wndProc(hwnd syscall.Handle, m uint32, w, l uintptr) uintptr {

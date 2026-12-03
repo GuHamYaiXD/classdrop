@@ -28,15 +28,17 @@ const port = 8137
 
 // App holds all shared state. The HTTP server mutates it; the UI reads it.
 type App struct {
-	mu       sync.Mutex
-	ip       string
-	qrToken  string
-	qrBitmap [][]bool // true = black module
-	sessions map[string]time.Time
-	status   string
-	recvDir  string
-	pcName   string
-	onChange func() // set by the UI; called (unlocked) after state changes
+	mu         sync.Mutex
+	ip         string
+	qrToken    string
+	qrBitmap   [][]bool // true = black module
+	wifiSSID   string
+	wifiBitmap [][]bool // "join Wi-Fi" QR; nil when no hotspot
+	sessions   map[string]time.Time
+	status     string
+	recvDir    string
+	pcName     string
+	onChange   func() // set by the UI; called (unlocked) after state changes
 }
 
 func NewApp() *App {
@@ -84,10 +86,34 @@ func (a *App) setStatus(s string) {
 }
 
 // Snapshot returns everything the UI needs under one lock.
-func (a *App) Snapshot() (bitmap [][]bool, urlStr, status, pcName string) {
+func (a *App) Snapshot() (bitmap, wifiBitmap [][]bool, urlStr, status, pcName, wifiSSID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.qrBitmap, a.urlLocked(), a.status, a.pcName
+	return a.qrBitmap, a.wifiBitmap, a.urlLocked(), a.status, a.pcName, a.wifiSSID
+}
+
+// setupHotspot turns on Mobile Hotspot (Windows) and builds the Wi-Fi join QR.
+func (a *App) setupHotspot() {
+	ssid, pass, ok := startHotspot()
+	if !ok {
+		a.setStatus("Hotspot unavailable — use same Wi-Fi")
+		return
+	}
+	// WIFI: QR format; escape \ ; , : "
+	esc := func(s string) string {
+		r := strings.NewReplacer(`\`, `\\`, `;`, `\;`, `,`, `\,`, `:`, `\:`, `"`, `\"`)
+		return r.Replace(s)
+	}
+	payload := fmt.Sprintf("WIFI:T:WPA;S:%s;P:%s;;", esc(ssid), esc(pass))
+	q, err := qrcode.New(payload, qrcode.Medium)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.wifiSSID = ssid
+	a.wifiBitmap = q.Bitmap()
+	a.mu.Unlock()
+	a.setStatus("Ready")
 }
 
 // watchIP re-checks the local IP (hotspot may be turned on after launch).
@@ -326,5 +352,6 @@ func main() {
 	app := NewApp()
 	go app.serve()
 	go app.watchIP()
+	go app.setupHotspot()
 	RunUI(app)
 }

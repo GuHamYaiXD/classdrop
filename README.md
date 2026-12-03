@@ -6,12 +6,15 @@ No app install, no login, no server — the PC itself serves everything over loc
 ## Run it at school (Windows)
 
 1. Copy `ClassDrop.exe` to the PC (flash drive is fine).
-2. Turn on **Settings → Network & internet → Mobile hotspot** (or make sure the
-   phone and PC are on the same Wi-Fi network).
-3. Run `ClassDrop.exe`. **Windows Firewall will ask — click Allow (private networks).**
-4. A window shows a QR code. Scan it with the phone camera.
-5. Pick files or paste a link on the phone. Files land in `Downloads\ClassDrop`,
-   links open in the PC's browser. Explorer pops open on each received file.
+2. Run it. **Windows Firewall will ask — click Allow (private networks).**
+3. The app turns on Mobile Hotspot by itself and shows two QR codes:
+   **1 · Join Wi-Fi** (phone camera joins the hotspot from the scan), then
+   **2 · Scan to send**.
+4. Pick files or paste a link on the phone. Files land in `Downloads\ClassDrop`,
+   links open in the PC's browser.
+
+If the hotspot can't start (no Wi-Fi adapter, group policy), the window falls
+back to a single QR and the phone must be on the same Wi-Fi as the PC. Explorer pops open on each received file.
 
 If the phone is on the PC's mobile hotspot, the URL is `http://192.168.137.1:8137`.
 The app re-detects its IP every 5 s, so it is fine to turn the hotspot on after launching.
@@ -38,4 +41,3 @@ scan URL and status to the terminal).
   no system tray, no auto-start, no toast notifications, no DPI scaling.
 - QR only rotates when consumed, not on a 60–120 s timer yet.
 - Plain HTTP on the local network (WPA2 encrypts the radio link).
-- Hotspot must be enabled by hand (`ms-settings:network-mobilehotspot`).
