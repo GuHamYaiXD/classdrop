@@ -96,10 +96,19 @@ func (a *App) Snapshot() (bitmap, wifiBitmap [][]bool, urlStr, status, pcName, w
 }
 
 // setupHotspot turns on Mobile Hotspot (Windows) and builds the Wi-Fi join QR.
+// When the hotspot can't start, the widget shows which network to join instead:
+// the teacher-configured name first, then what Windows reports, then generic text.
 func (a *App) setupHotspot() {
-	ssid, pass, errMsg := startHotspot()
+	ssid, pass, netName, errMsg := startHotspot()
 	if errMsg != "" {
-		a.setStatus("Hotspot off (" + errMsg + ") — use same Wi-Fi")
+		if n := configuredNetwork(); n != "" {
+			netName = n
+		}
+		if netName != "" {
+			a.setStatus("Please connect to Wi-Fi: " + netName)
+		} else {
+			a.setStatus("Connect phone to this PC's network")
+		}
 		return
 	}
 	// WIFI: QR format; escape \ ; , : "

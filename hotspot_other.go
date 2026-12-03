@@ -2,5 +2,7 @@
 
 package main
 
-// Dev stub: no Mobile Hotspot outside Windows.
-func startHotspot() (ssid, pass, errMsg string) { return "", "", "not Windows" }
+// Dev stubs: no Mobile Hotspot or config outside Windows.
+func startHotspot() (ssid, pass, netName, errMsg string) { return "", "", "", "not Windows" }
+
+func configuredNetwork() string { return "" }

@@ -21,31 +21,34 @@ try {
   function Await($t, $rt) { $m = $asTaskGeneric.MakeGenericMethod($rt); $task = $m.Invoke($null, @($t)); $task.Wait(-1) | Out-Null; $task.Result }
   [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] | Out-Null
   [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime] | Out-Null
+  $netName = ''
   $connProfile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
   if ($null -eq $connProfile) { Write-Output '{"error":"PC has no internet connection"}'; exit }
+  $netName = ($connProfile.ProfileName -replace '[\"\\]',' ')
   $tm = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($connProfile)
   $cfg = $tm.GetCurrentAccessPointConfiguration()
   if ($tm.TetheringOperationalState -ne 1) {
     $r = Await ($tm.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
     if ($r.Status -ne 0) {
       $msg = $r.AdditionalErrorMessage
-      Write-Output ('{"error":"start refused: status ' + $r.Status + ' ' + ($msg -replace '[\"\\]',' ') + '"}'); exit
+      Write-Output ('{"error":"start refused: status ' + $r.Status + ' ' + ($msg -replace '[\"\\]',' ') + '","net":"' + $netName + '"}'); exit
     }
   }
   Write-Output ('{"ssid":"' + $cfg.Ssid + '","pass":"' + $cfg.Passphrase + '"}')
 } catch {
-  Write-Output ('{"error":"' + ($_.Exception.Message -replace '[\"\\]',' ' -replace "[\r\n]",' ') + '"}')
+  Write-Output ('{"error":"' + ($_.Exception.Message -replace '[\"\\]',' ' -replace "[\r\n]",' ') + '","net":"' + $netName + '"}')
 }
 `
 
-// startHotspot returns the hotspot credentials, or a human-readable reason it failed.
-func startHotspot() (ssid, pass, errMsg string) {
+// startHotspot returns the hotspot credentials, or a human-readable reason it
+// failed plus the name of the network the PC is on (when known).
+func startHotspot() (ssid, pass, netName, errMsg string) {
 	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psScript)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
 	logHotspot(out, err)
 	if err != nil && len(out) == 0 {
-		return "", "", "PowerShell failed: " + err.Error()
+		return "", "", "", "PowerShell failed: " + err.Error()
 	}
 	// take the last JSON-looking line; PS may emit noise before it
 	var jsonLine string
@@ -56,20 +59,20 @@ func startHotspot() (ssid, pass, errMsg string) {
 		}
 	}
 	if jsonLine == "" {
-		return "", "", "no output (see hotspot.log)"
+		return "", "", "", "no output (see hotspot.log)"
 	}
-	var v struct{ Ssid, Pass, Error string }
+	var v struct{ Ssid, Pass, Net, Error string }
 	// shortcut: SSID/passphrase containing a double quote breaks this JSON; rename the hotspot if so
 	if json.Unmarshal([]byte(jsonLine), &v) != nil {
-		return "", "", "unreadable output (see hotspot.log)"
+		return "", "", "", "unreadable output (see hotspot.log)"
 	}
 	if v.Error != "" {
-		return "", "", v.Error
+		return "", "", strings.TrimSpace(v.Net), v.Error
 	}
 	if v.Ssid == "" {
-		return "", "", "empty hotspot config"
+		return "", "", strings.TrimSpace(v.Net), "empty hotspot config"
 	}
-	return v.Ssid, v.Pass, ""
+	return v.Ssid, v.Pass, "", ""
 }
 
 // logHotspot writes the raw PowerShell output next to config.json for debugging.

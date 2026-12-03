@@ -349,25 +349,38 @@ func trayMenu(hwnd syscall.Handle) {
 
 // ---- position persistence ----
 
-type winConfig struct{ X, Y int32 }
+type winConfig struct {
+	X, Y int32
+	// Network: optional. Wi-Fi name students should join when the hotspot is
+	// unavailable (the PC can't know which SSID reaches its LAN). Teacher-set.
+	Network string `json:"network,omitempty"`
+}
 
 func configPath() string {
 	dir, _ := os.UserConfigDir() // %APPDATA%
 	return filepath.Join(dir, "ClassDrop", "config.json")
 }
 
+func readConfig() winConfig {
+	var c winConfig
+	if b, err := os.ReadFile(configPath()); err == nil {
+		json.Unmarshal(b, &c)
+	}
+	return c
+}
+
+func configuredNetwork() string { return readConfig().Network }
+
 func loadPos() (int32, int32) {
 	// default: bottom-right of the primary work area
 	var wa rect
 	pSysParamsInfo.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
 	x, y := wa.right-winW-16, wa.bottom-winH-16
-	if b, err := os.ReadFile(configPath()); err == nil {
-		var c winConfig
-		if json.Unmarshal(b, &c) == nil {
-			// clamp: keep at least a corner reachable
-			if c.X > wa.left-winW+60 && c.X < wa.right-60 && c.Y > wa.top-60 && c.Y < wa.bottom-60 {
-				x, y = c.X, c.Y
-			}
+	c := readConfig()
+	// clamp: keep at least a corner reachable
+	if c.X != 0 || c.Y != 0 {
+		if c.X > wa.left-winW+60 && c.X < wa.right-60 && c.Y > wa.top-60 && c.Y < wa.bottom-60 {
+			x, y = c.X, c.Y
 		}
 	}
 	if y < wa.top {
@@ -379,7 +392,9 @@ func loadPos() (int32, int32) {
 func savePos(hwnd syscall.Handle) {
 	var r rect
 	pGetWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&r)))
-	b, _ := json.Marshal(winConfig{r.left, r.top})
+	c := readConfig() // preserve teacher-set fields like network
+	c.X, c.Y = r.left, r.top
+	b, _ := json.Marshal(c)
 	os.MkdirAll(filepath.Dir(configPath()), 0o755)
 	os.WriteFile(configPath(), b, 0o644)
 }

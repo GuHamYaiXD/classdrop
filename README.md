@@ -14,7 +14,15 @@ No app install, no login, no server — the PC itself serves everything over loc
    links open in the PC's browser.
 
 If the hotspot can't start (no Wi-Fi adapter, group policy), the window falls
-back to a single QR and the phone must be on the same Wi-Fi as the PC. Explorer pops open on each received file.
+back to a single QR and tells students which network to join. On a LAN-only PC
+Windows can't know which Wi-Fi reaches it, so set it yourself in
+`%APPDATA%\ClassDrop\config.json`:
+
+```json
+{ "network": "NMRSW2" }
+```
+
+The widget then shows "Please connect to Wi-Fi: NMRSW2". Explorer pops open on each received file.
 
 If the phone is on the PC's mobile hotspot, the URL is `http://192.168.137.1:8137`.
 The app re-detects its IP every 5 s, so it is fine to turn the hotspot on after launching.
