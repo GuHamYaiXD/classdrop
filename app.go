@@ -104,6 +104,9 @@ func (a *App) Snapshot() (bitmap, wifiBitmap [][]bool, urlStr, status, pcName, w
 func (a *App) setupHotspot() {
 	ssid, pass, netName, errMsg := startHotspot()
 	if errMsg != "" {
+		if junkNetName(netName) {
+			netName = "" // "Ethernet", "Network 2", … — not a Wi-Fi students can join
+		}
 		if n := configuredNetwork(); n != "" {
 			netName = n
 		}
@@ -179,6 +182,25 @@ func (a *App) watchIP() {
 			a.onChange()
 		}
 	}
+}
+
+// junkNetName reports whether a Windows connection-profile name is a generic
+// wired label rather than a Wi-Fi name a student could join.
+func junkNetName(n string) bool {
+	l := strings.ToLower(strings.TrimSpace(n))
+	if l == "" || l == "network" || strings.Contains(l, "ethernet") || strings.Contains(l, "local area") {
+		return true
+	}
+	// "Network 2", "network 14", …
+	if rest, ok := strings.CutPrefix(l, "network "); ok {
+		for _, r := range rest {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // localIP prefers the Windows Mobile Hotspot subnet, then any private IPv4.
